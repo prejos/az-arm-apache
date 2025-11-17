@@ -1,0 +1,75 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "value": "[resourceGroup().location]"
+    },
+    "baseName": {
+      "value": "apachev1"
+    },
+    "vNetAddressPrefix": {
+      "value": "10.0.0.0/16"
+    },
+    "workloadSubnetPrefix": {
+      "value": "10.0.1.0/24"
+    },
+    "bastionSubnetPrefix": {
+      "value": "10.0.2.0/27"
+    },
+    "firewallSubnetPrefix": {
+      "value": "10.0.3.0/26"
+    },
+    "vmName": {
+      "value": "ApacheWeb01"
+    },
+    "vmSize": {
+      "value": "Standard_B2s"
+    },
+    "adminUsername": {
+      "value": "deployadmin"
+    },
+    "adminPassword": {
+      "value": "Ch4ng3Th1sP@ssword!!!!!"
+    },
+    "osImagePublisher": {
+      "value": "Canonical"
+    },
+    "osImageOffer": {
+      "value": "0001-com-ubuntu-server-focal"
+    },
+    "osImageSku": {
+      "value": "20_04-lts"
+    }, 
+    "osImageVersion": {
+      "value": "latest"
+    }, 
+    "osDiskStorageAccountType": {
+      "value": "StandardSSD_LRS"
+    },
+    "firewallSkuTier": {
+      "value": "Standard"
+    },
+    "publicIpSkuName": {
+      "value": "Standard"
+    },
+    "sshPort": {
+      "value": 22
+    },
+    "httpIntPort": {
+      "value": 80
+    },
+    "httpExtPort": {
+      "value": 80
+    },
+    "httpsIntPort": {
+      "value": 443
+    },
+    "httpsExtPort": {
+      "value": 443
+    },
+    "cloudInitScriptBase64": {
+      "value": "IyEvYmluL2Jhc2gKYXB0IHVwZGF0ZQphcHQgaW5zdGFsbCAteSBhcGFjaGUyCnN5c3RlbWN0bGwgc3RhcnQgYXBhY2hlMg=="
+    }
+  }
+}

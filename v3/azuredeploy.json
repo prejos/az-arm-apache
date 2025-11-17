@@ -1,0 +1,650 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region for resource deployment."
+      }
+    },
+    "baseName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Base prefix used for all resource names."
+      }
+    },
+    "vNetAddressPrefix": {
+      "type": "string",
+      "metadata": {
+        "description": "CIDR range for the Virtual Network."
+      }
+    },
+    "workloadSubnetPrefix": {
+      "type": "string",
+      "metadata": {
+        "description": "CIDR range for the Workload Subnet (where the VM will reside)."
+      }
+    },
+    "bastionSubnetPrefix": {
+      "type": "string",
+      "metadata": {
+        "description": "CIDR range for the AzureBastionSubnet (must be /27 or larger)."
+      }
+    },
+    "firewallSubnetPrefix": {
+      "type": "string",
+      "metadata": {
+        "description": "CIDR range for the AzureFirewallSubnet."
+      }
+    },
+    "vmName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Virtual Machine."
+      }
+    },
+    "vmSize": {
+      "type": "string",
+      "metadata": {
+        "description": "Size of the Virtual Machine."
+      }
+    },
+    "adminUsername": {
+      "type": "string",
+      "metadata": {
+        "description": "Administrator username for the VM."
+      }
+    },
+    "adminPassword": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Administrator password for the VM."
+      }
+    },
+    "osImagePublisher": {
+      "type": "string"
+    },
+    "osImageOffer": {
+      "type": "string"
+    },
+    "osImageSku": {
+      "type": "string"
+    }, 
+    "osImageVersion": {
+      "type": "string", 
+      "defaultValue": "latest"
+    },
+    "osDiskStorageAccountType": {
+      "type": "string",
+      "defaultValue": "StandardSSD_LRS",
+      "allowedValues": [
+        "Standard_LRS",
+        "StandardSSD_LRS",
+        "Premium_LRS",
+        "UltraSSD_LRS"
+      ],
+      "metadata": {
+        "description": "Managed OS disk SKU (storageAccountType) for the VM."
+      }
+    },
+    "firewallSkuTier": {
+      "type": "string",
+      "defaultValue": "Standard",
+      "allowedValues": [
+        "Standard",
+        "Premium"
+      ],
+      "metadata": {
+        "description": "Azure Firewall tier (Standard or Premium)"
+      }
+    }, 
+    "publicIpSkuName": {
+      "type": "string",
+      "defaultValue": "Standard",
+      "allowedValues": [
+        "Basic",
+        "Standard"
+      ],
+      "metadata": {
+        "description": "SKU name for Public IP resources (Basic or Standard)."
+      }
+    },
+    "sshPort": {
+      "type": "int",
+      "defaultValue": 22,
+      "metadata": {
+        "description": "SSH port number"
+      }
+    },
+    "httpIntPort": {
+      "type": "int",
+      "defaultValue": 80,
+      "metadata": {
+        "description": "HTTP internal port number"
+      }
+    },
+    "httpExtPort": {
+      "type": "int",
+      "defaultValue": 80,
+      "metadata": {
+        "description": "HTTP external port number"
+      }
+    },
+    "httpsIntPort": {
+      "type": "int",
+      "defaultValue": 443,
+      "metadata": {
+        "description": "HTTPS internal port number"
+      }
+    }, 
+    "httpsExtPort": {
+      "type": "int",
+      "defaultValue": 443,
+      "metadata": {
+        "description": "HTTPS external port number"
+      }
+    }, 
+    "cloudInitScriptBase64": {
+      "type": "string",
+      "metadata": {
+        "description": "Base64-encoded cloud-init script (cloud-init.yaml) for VM initialization."
+      }
+    },
+    "dataDiskSizeGB": {
+      "type": "int",
+      "defaultValue": 16,
+      "metadata": {
+        "description": "Data disk size in GB."
+      }
+    },
+    "dataDiskStorageAccountType": {
+      "type": "string",
+      "defaultValue": "StandardSSD_LRS",
+      "allowedValues": [
+        "Standard_LRS",
+        "StandardSSD_LRS",
+        "Premium_LRS",
+        "UltraSSD_LRS"
+      ],
+      "metadata": {
+        "description": "Data disk SKU (storageAccountType)"
+      }
+    },
+    "keyVaultName": {
+      "type": "string",
+      "defaultValue": "[concat('kv-', uniqueString(resourceGroup().id))]",
+      "metadata": {
+        "description": "Name of the Key Vault. Must be globally unique."
+      }
+    },
+    "tenantId": {
+      "type": "string",
+      "defaultValue": "[subscription().tenantId]",
+      "metadata": {
+        "description": "Tenant ID where the Key Vault and Service Principal reside."
+      }
+    },
+    "servicePrincipalObjectId": {
+      "type": "string",
+      "metadata": {
+        "description": "The OBJECT ID (not Client ID) of the Service Principal to grant Key Vault access."
+      }
+    }
+  },
+  "variables": {
+    "vNetName": "[concat('vnet-', parameters('baseName'))]",
+    "nicName": "[concat('nic-', parameters('baseName'), '-01')]",
+    "nsgName": "[concat('nsg-', parameters('baseName'), '-workload')]",
+    "routeTableName": "[concat('rt-', parameters('baseName'), '-workload')]",
+    "firewallIPName": "[concat('pip-', parameters('baseName'), '-fw')]",
+    "firewallName": "[concat('afw-', parameters('baseName'))]",
+    "firewallipconfigName": "[concat('afwipconf-', parameters('baseName'))]",
+    //"firewallPolicyName": "[concat('fwp-', parameters('baseName'), '-policy')]",
+    "workloadSubnetName": "[concat('snet-', parameters('baseName'), 'WorkloadSubnet')]",
+    "bastionPublicIPName": "[concat('pip-', parameters('baseName'), '-bastion')]",
+    "bastionSubnetName": "[concat('snet-', parameters('baseName'), 'AzureBastionSubnet')]",
+    "bastionName": "[concat('bastion-', parameters('baseName'))]",
+    "dataDiskName": "[concat(parameters('vmName'), '-data-disk-01')]",
+    "firewallSubnetName": "AzureFirewallSubnet" // Must be named exactly "AzureFirewallSubnet", Azure hard requirement
+  },
+  "resources": [
+    // --------------------------------------------------
+    // NETWORK: 
+    // --------------------------------------------------
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('vNetName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "[parameters('vNetAddressPrefix')]"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "[variables('workloadSubnetName')]",
+            "properties": {
+              "addressPrefix": "[parameters('workloadSubnetPrefix')]",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+              },
+              "routeTable": {
+                "id": "[resourceId('Microsoft.Network/routeTables', variables('routeTableName'))]"
+              }
+            }
+          },
+          {
+            "name": "[variables('bastionSubnetName')]",
+            "properties": {
+              "addressPrefix": "[parameters('bastionSubnetPrefix')]"
+            }
+          },
+          {
+            "name": "[variables('firewallSubnetName')]",
+            "properties": {
+              "addressPrefix": "[parameters('firewallSubnetPrefix')]"
+            }
+          }
+        ]
+      }
+    },
+    // --------------------------------------------------
+    // AZURE FIREWALL:
+    // --------------------------------------------------
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('firewallIPName')]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "[parameters('publicIpSkuName')]"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static"
+      }
+    },
+    {
+      "type": "Microsoft.Network/azureFirewalls",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('firewallName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vNetName'))]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', variables('firewallIPName'))]",
+        "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]"
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "[variables('firewallipconfigName')]",
+            "properties": {
+              "subnet": {
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vNetName'), variables('firewallSubnetName'))]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('firewallIPName'))]"
+              }
+            }
+          }
+        ],
+        "networkRuleCollections": [
+          {
+            "name": "[concat(variables('firewallName'), '_Allow_All_Egress')]",
+            "properties": {
+              "priority": 100,
+              "action": {
+                "type": "Allow"
+              },
+              "rules": [
+                {
+                  "name": "Allow_Internet_Outbound",
+                  "protocols": [
+                    "Any"
+                  ],
+                  "sourceAddresses": [
+                    "[parameters('workloadSubnetPrefix')]"
+                  ],
+                  "destinationAddresses": [
+                    "Internet"
+                  ],
+                  "destinationPorts": [
+                    "*"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "natRuleCollections": [
+          {
+            "name": "[concat(variables('firewallName'), '_DNAT_Rule_Allow_Web_Inbound')]",
+            "properties": {
+              "priority": 200,
+              "action": {
+                "type": "Dnat"
+              },
+              "rules": [
+                {
+                  "name": "DNAT_HTTP_to_VM",
+                  "protocols": [
+                    "TCP"
+                  ],
+                  "sourceAddresses": [
+                    "*"
+                  ],
+                  "destinationAddresses": [
+                    "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('firewallIPName'))).ipAddress]"
+                  ],
+                  "destinationPorts": [
+                    "[parameters('httpExtPort')]"
+                  ],
+                  "translatedAddress": "[reference(resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))).ipConfigurations[0].properties.privateIPAddress]",
+                  "translatedPort": "[parameters('httpIntPort')]"
+                },
+                {
+                  "name": "DNAT_HTTPS_to_VM",
+                  "protocols": [
+                    "TCP"
+                  ],
+                  "sourceAddresses": [
+                    "*"
+                  ],
+                  "destinationAddresses": [
+                    "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('firewallIPName'))).ipAddress]"
+                  ],
+                  "destinationPorts": [
+                    "[parameters('httpsExtPort')]"
+                  ],
+                  "translatedAddress": "[reference(resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))).ipConfigurations[0].properties.privateIPAddress]",
+                  "translatedPort": "[parameters('httpsIntPort')]"
+                }
+              ]
+            }
+          }
+        ],
+        "sku": {
+          "name": "AZFW_VNet",
+          "tier": "[parameters('firewallSkuTier')]"
+        }
+      }
+    },
+    // --------------------------------------------------
+    // UDR - FIREWALL ROUTE ENFORCEMENT (User Defined Route to force traffic through FW):
+    // --------------------------------------------------
+    {
+      "type": "Microsoft.Network/routeTables",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('routeTableName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/azureFirewalls', variables('firewallName'))]"
+      ],
+      "properties": {
+        "routes": [
+          {
+            "name": "DefaultRouteToFirewall",
+            "properties": {
+              "addressPrefix": "0.0.0.0/0",
+              "nextHopType": "VirtualAppliance",
+              "nextHopIpAddress": "[reference(resourceId('Microsoft.Network/azureFirewalls', variables('firewallName'))).ipConfigurations[0].properties.privateIPAddress]"
+            }
+          }
+        ]
+      }
+    },
+    // --------------------------------------------------
+    // NETWORK SECURITY GROUP (NSG) & RULES:
+    // --------------------------------------------------
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('nsgName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "Allow_Bastion_SSH_Inbound",
+            "properties": {
+              "priority": 100,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "[parameters('bastionSubnetPrefix')]",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "[parameters('sshPort')]"
+            }
+          },
+          {
+            "name": "Allow_Firewall_DNAT_Inbound_HTTP",
+            "properties": {
+              "priority": 200,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "*",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "[parameters('httpExtPort')]"
+            }
+          },
+          {
+            "name": "Allow_Firewall_DNAT_Inbound_HTTPS",
+            "properties": {
+              "priority": 300,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "*",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "[parameters('httpsExtPort')]"
+            }
+          }
+          // Default NSG rules handle the remaining security requirements:
+          // - DenyAllInbound: Denies all other incoming traffic from the Internet.
+          // - AllowAllOutbound: Allows all outgoing traffic (though the Firewall UDR takes priority).
+        ]
+      }
+    },
+    // --------------------------------------------------
+    // AZURE BASTION:
+    // --------------------------------------------------
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('bastionPublicIPName')]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "[parameters('publicIpSkuName')]"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static"
+      }
+    },
+    {
+      "type": "Microsoft.Network/bastionHosts",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('bastionName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vNetName'))]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', variables('bastionPublicIPName'))]"
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "BastionIpConf",
+            "properties": {
+              "subnet": {
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vNetName'), variables('bastionSubnetName'))]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('bastionPublicIPName'))]"
+              }
+            }
+          }
+        ]
+      }
+    },
+    // --------------------------------------------------
+    // VIRTUAL MACHINE & ITS NIC & ITS DATA DISK: 
+    // --------------------------------------------------
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('nicName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vNetName'))]",
+        "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "privateIPAllocationMethod": "Dynamic",
+              "subnet": {
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vNetName'), variables('workloadSubnetName'))]"
+              }
+            }
+          }
+        ],
+        "networkSecurityGroup": {
+          "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+        }
+      }
+    },
+        {
+      "type": "Microsoft.Compute/disks",
+      "apiVersion": "2021-04-01",
+      "name": "[variables('dataDiskName')]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "[parameters('dataDiskStorageAccountType')]"
+      },
+      "properties": {
+        "creationData": {
+          "createOption": "Empty"
+        },
+        "diskSizeGB": "[parameters('dataDiskSizeGB')]"
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2021-03-01",
+      //"apiVersion": "2020-06-01",
+      "name": "[parameters('vmName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]",
+        "[resourceId('Microsoft.Compute/disks', variables('dataDiskName'))]",
+        "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]"
+      ],
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "[parameters('vmSize')]"
+        },
+        "storageProfile": {
+          "imageReference": {
+            "publisher": "[parameters('osImagePublisher')]",
+            "offer": "[parameters('osImageOffer')]",
+            "sku": "[parameters('osImageSku')]",
+            "version": "[parameters('osImageVersion')]"
+          },
+          "osDisk": {
+            "createOption": "FromImage",
+            "managedDisk": {
+              "storageAccountType": "[parameters('osDiskStorageAccountType')]"
+            }
+          },
+          "dataDisks": [
+            {
+              "lun": 0,
+              "name": "[variables('dataDiskName')]",
+              "createOption": "Attach",
+              "managedDisk": {
+                "id": "[resourceId('Microsoft.Compute/disks', variables('dataDiskName'))]"
+              }
+            }
+          ]
+        },
+        "osProfile": {
+          "computerName": "[parameters('vmName')]",
+          "adminUsername": "[parameters('adminUsername')]",
+          "adminPassword": "[parameters('adminPassword')]",
+          "customData": "[parameters('cloudInitScriptBase64')]"
+          //"customData": "[base64(concat(loadTextContent('cloud-init.yaml')))]"
+          //"customData": "[base64(loadFileAsBase64('./cloud-init.yaml'))]"
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]"
+            }
+          ]
+        }
+      }
+    },
+    // --------------------------------------------------
+    // AZURE KEY VAULT:
+    // --------------------------------------------------
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2021-10-01",
+      "name": "[parameters('keyVaultName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "tenantId": "[parameters('tenantId')]",
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "accessPolicies": [
+          {
+            "tenantId": "[parameters('tenantId')]",
+            "objectId": "[parameters('servicePrincipalObjectId')]",
+            "permissions": {
+              "secrets": [
+                "Get",
+                "List"
+                //,"Set"
+              ]
+              //,"keys": [
+              //   "Get",
+              //   "List",
+              //   "Create",
+              //   "Delete"
+              // ]
+            }
+          }
+        ],
+        // "enabledForDeployment": true,
+        // "enabledForTemplateDeployment": true,
+        "enableRbacAuthorization": false
+      }
+    }
+  ]
+  //,
+  // "outputs": {
+  //   "vmNicPrivateIP": {
+  //     "type": "string",
+  //     "value": "[reference(resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))).ipConfigurations[0].properties.privateIPAddress]"
+  //   },
+  //   "firewallPublicIP": {
+  //     "type": "string",
+  //     "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('firewallIPName'))).ipAddress]"
+  //   },
+  //   "keyVaultName": {
+  //     "type": "string",
+  //     "value": "[parameters('keyVaultName')]"
+  //   }
+  // }
+} 
+

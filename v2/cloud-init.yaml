@@ -1,0 +1,14 @@
+#cloud-config
+packages:
+  - apache2
+  - openssl
+runcmd:
+  # Create a self-signed SSL certificate:
+  - mkdir -p /etc/ssl/private
+  - openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout /etc/ssl/private/domain.key -out /etc/ssl/certs/domain.crt -subj "/C=ES/ST=Segovia/L=Segovia/O=Dis/CN=www.example-domain.private"
+  # Enable the SSL module:
+  - a2enmod ssl
+  # Enable the default self-signed SSL site:
+  - a2ensite default-ssl
+  # Restart Apache to apply changes:
+  - systemctl restart apache2

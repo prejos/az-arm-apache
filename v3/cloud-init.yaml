@@ -1,0 +1,215 @@
+#cloud-config
+packages:
+  - apache2
+  - openssl
+  - python3-minimal
+  - dos2unix
+  - parted
+runcmd:
+  # Mount the Data Disk (LUN 0) and set the DocumentRoot :
+  - echo "--- Mounting Data Disk ---"
+  - DATA_DISK="/dev/disk/azure/scsi/lun0"
+  - MOUNT_POINT="/var/www/html"
+  - mkdir -p ${MOUNT_POINT}
+  - |
+    # Check if disk exists
+    if [ -e ${DATA_DISK} ]; then
+      # Check if disk is partitioned
+      if ! parted -s ${DATA_DISK} print | grep -q '^ 1'; then
+        echo "Partitioning disk..."
+        parted -s ${DATA_DISK} mklabel gpt mkpart primary ext4 0% 100%
+      fi
+      
+      DATA_PARTITION="${DATA_DISK}-part1"
+      # Wait for partition to appear
+      sleep 5
+      
+      # Check if filesystem exists, if not, format it
+      if ! blkid ${DATA_PARTITION}; then
+        echo "Formatting partition..."
+        mkfs.ext4 -F ${DATA_PARTITION}
+      fi
+      
+      # Add to fstab and mount
+      echo "UUID=$(blkid -s UUID -o value ${DATA_PARTITION}) ${MOUNT_POINT} ext4 defaults,nofail 0 2" >> /etc/fstab
+      mount -a
+      
+      # Set ownership and permissions for the web server
+      chown -R www-data:www-data ${MOUNT_POINT}
+      chmod -R 755 ${MOUNT_POINT}
+      echo "<h1>Hello from the Secure Apache Server V3 (Data Disk)!</h1>" > ${MOUNT_POINT}/index.html
+    else
+      echo "Data disk LUN 0 not found. Using default /var/www/html on OS disk."
+    fi
+
+  # Embed and execute Python script to retrieve certificate and key from Key Vault :
+  - echo "--- Retrieving Cert from Key Vault ---"
+  - CERT_DIR="/etc/ssl/private"
+  - mkdir -p ${CERT_DIR}
+  - chmod 700 ${CERT_DIR}
+
+  - |
+    # Write Python script (uses http.client/urllib.parse for *no external libs*)
+    cat << EOF > /tmp/get_cert.py
+    #!/usr/bin/env python3
+    import sys
+    import http.client
+    import urllib.parse
+    import json
+    import base64
+    import ssl
+    import os
+
+    # Credentials will be passed as command-line arguments
+    try:
+        TENANT_ID = sys.argv[1]
+        CLIENT_ID = sys.argv[2]
+        CLIENT_SECRET = sys.argv[3]
+        KV_NAME = sys.argv[4]
+        CERT_SECRET_NAME = sys.argv[5]
+    except IndexError:
+        print("Error: Missing required arguments: TENANT_ID CLIENT_ID CLIENT_SECRET KV_NAME CERT_SECRET_NAME")
+        sys.exit(1)
+
+    AAD_AUTHORITY = "login.microsoftonline.com"
+    AAD_PATH = f"/{TENANT_ID}/oauth2/token"
+    KV_HOST = f"{KV_NAME}.vault.azure.net"
+
+    def get_aad_token():
+        print(f"Requesting AAD Token for {CLIENT_ID}...")
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        body = urllib.parse.urlencode({
+            "grant_type": "client_credentials",
+            "client_id": CLIENT_ID,
+            "client_secret": CLIENT_SECRET,
+            "resource": "https://vault.azure.net"
+        })
+
+        try:
+            conn = http.client.HTTPSConnection(AAD_AUTHORITY, context=ssl.create_default_context())
+            conn.request("POST", AAD_PATH, body, headers)
+            response = conn.getresponse()
+            data = response.read().decode()
+            conn.close()
+
+            if response.status != 200:
+                print(f"AAD Error ({response.status}): {data}")
+                raise Exception("Failed to get AAD Token")
+            
+            print("AAD Token received successfully.")
+            return json.loads(data)['access_token']
+        except Exception as e:
+            print(f"Error connecting to AAD: {e}")
+            sys.exit(1)
+
+    def get_kv_secret(token):
+        print(f"Requesting Secret '{CERT_SECRET_NAME}' from {KV_HOST}...")
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json"
+        }
+        path = f"/secrets/{CERT_SECRET_NAME}?api-version=2016-10-01"
+
+        try:
+            conn = http.client.HTTPSConnection(KV_HOST, context=ssl.create_default_context())
+            conn.request("GET", path, headers=headers)
+            response = conn.getresponse()
+            data = response.read().decode()
+            conn.close()
+
+            if response.status != 200:
+                print(f"Key Vault Error ({response.status}): {data}")
+                raise Exception("Failed to get KV Secret")
+
+            print("Key Vault Secret received successfully.")
+            return json.loads(data)['value']
+        except Exception as e:
+            print(f"Error connecting to Key Vault: {e}")
+            sys.exit(1)
+
+    def save_pem_files(pem_content):
+        # Key Vault stores certificates (with private key) as secrets in PEM format.
+        # We assume the secret contains the combined PEM (cert followed by key).
+        print("Saving certificate and key files...")
+
+        CERT_FILE = "/etc/ssl/private/apache.crt"
+        KEY_FILE = "/etc/ssl/private/apache.key"
+
+        # Look for key markers to split content
+        key_start = pem_content.find("-----BEGIN PRIVATE KEY-----")
+        
+        if key_start == -1:
+             key_start = pem_content.find("-----BEGIN EC PRIVATE KEY-----")
+        
+        if key_start != -1:
+            # Found key marker, split content
+            cert_content = pem_content[:key_start].strip()
+            key_content = pem_content[key_start:].strip()
+
+            with open(CERT_FILE, "w") as f:
+                f.write(cert_content)
+            with open(KEY_FILE, "w") as f:
+                f.write(key_content)
+            print("Successfully split PEM content into cert and key files.")
+        else:
+            # Fallback if no split is possible (e.g., if PFX/Base64 data is returned without PEM wrapping)
+            print("Warning: Failed to find standard PEM key markers. Saving full secret value to both files.")
+            print("This may fail if the secret is PFX encoded, which requires manual extraction.")
+            with open(CERT_FILE, "w") as f: 
+                f.write(pem_content)
+            with open(KEY_FILE, "w") as f: 
+                f.write(pem_content)
+
+        # Ensure key is secure
+        os.chmod(KEY_FILE, 0o400)
+        print(f"Certificate and Key saved to {CERT_DIR}.")
+
+
+    if __name__ == "__main__":
+        try:
+            token = get_aad_token()
+            secret_value = get_kv_secret(token)
+            save_pem_files(secret_value)
+        except Exception as e:
+            print(f"Script failed: {e}")
+            sys.exit(1)
+    EOF
+  - chmod +x /tmp/get_cert.py
+
+  # ----------------------------------------------------------------------------------
+  # !! IMPORTANT !!
+  # Replace placeholders below with your actual values before Base64 encoding this file
+  # ----------------------------------------------------------------------------------
+  - /tmp/get_cert.py "TENANT_ID_PLACEHOLDER" "CLIENT_ID_PLACEHOLDER" "CLIENT_SECRET_PLACEHOLDER" "KEY_VAULT_NAME_PLACEHOLDER" "CERT_SECRET_NAME_PLACEHOLDER"
+
+  # Apache Configuration and Hardening
+  - echo "--- Apache Hardening and Config Update ---"
+  - a2enmod ssl
+  - a2ensite default-ssl
+  - CERT_FILE="/etc/ssl/private/apache.crt"
+  - KEY_FILE="/etc/ssl/private/apache.key"
+  
+  # Update default-ssl.conf for new DocumentRoot
+  - sed -i "s|DocumentRoot /var/www/html|DocumentRoot ${MOUNT_POINT}|g" /etc/apache2/sites-available/default-ssl.conf
+  
+  # Update default-ssl.conf with new Key Vault certificate paths
+  - sed -i "s|^SSLCertificateFile.*|SSLCertificateFile ${CERT_FILE}|g" /etc/apache2/sites-available/default-ssl.conf
+  - sed -i "s|^SSLCertificateKeyFile.*|SSLCertificateKeyFile ${KEY_FILE}|g" /etc/apache2/sites-available/default-ssl.conf
+  
+  # Append TLS 1.2 and Cipher Suite hardening to ssl.conf
+  - |
+    cat << APACHE_HARDENING >> /etc/apache2/mods-available/ssl.conf
+    
+    # V3 HARDENING CONFIGURATION (Mozilla Intermediate)
+    SSLProtocol             all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite          ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384
+    SSLHonorCipherOrder     off
+    SSLSessionTickets       off
+    # End V3 HARDENING CONFIGURATION
+    APACHE_HARDENING
+
+  # Set DocumentRoot for HTTP site as well
+  - sed -i "s|DocumentRoot /var/www/html|DocumentRoot ${MOUNT_POINT}|g" /etc/apache2/sites-available/000-default.conf
+
+  # Final restart
+  - systemctl restart apache2
